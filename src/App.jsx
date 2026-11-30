@@ -101,8 +101,8 @@ function pctBadge(current, prev) {
   const isUp = pct >= 0;
   return {
     text: (isUp ? "+" : "") + pct.toFixed(1) + "%",
-    color: isUp ? "#059669" : "#dc2626",
-    bg: isUp ? "#f0fdf4" : "#fef2f2",
+    color: isUp ? "#dc2626" : "#2563eb", // 한국식: 상승 빨강, 하락 파랑
+    bg: isUp ? "#fef2f2" : "#eff6ff",
   };
 }
 
@@ -324,7 +324,7 @@ function MonthlyTrend({ data, type, month, onSelectMonth, baseColor }) {
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, paddingTop: 8, borderTop: "1px solid #f1f5f9", fontSize: 11, fontWeight: 600 }}>
           <span style={{ color: "#64748b" }}><span style={{ color: "#cbd5e1", letterSpacing: "-1px" }}>┈┈</span> 월평균 {wonShort(Math.round(avg))}</span>
           {diff !== null && Math.abs(diff) >= 10000 && (
-            <span style={{ color: (type === "expense") === (diff > 0) ? "#e11d48" : "#059669" }}>
+            <span style={{ color: diff > 0 ? "#dc2626" : "#2563eb" }}>
               {month.replace(/^\d+\./, "")}은 평균보다 {wonShort(Math.round(Math.abs(diff)))} {diff > 0 ? "많아요" : "적어요"}
             </span>
           )}
@@ -997,14 +997,14 @@ export default function App() {
           {/* Balance */}
           <div style={{
             ...card,
-            background: balance >= 0 ? "#f0fdf4" : "#fef2f2",
-            border: balance >= 0 ? "1px solid #bbf7d0" : "1px solid #fecaca",
+            background: balance >= 0 ? "#fef2f2" : "#eff6ff",
+            border: balance >= 0 ? "1px solid #fecaca" : "1px solid #bfdbfe",
           }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-              <span style={{ fontSize: 12, fontWeight: 600, color: balance >= 0 ? "#166534" : "#991b1b" }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: balance >= 0 ? "#991b1b" : "#1e40af" }}>
                 {month.replace(/^\d+\./, "")} 손익
               </span>
-              <span style={{ fontSize: 20, fontWeight: 800, color: balance >= 0 ? "#059669" : "#dc2626" }}>
+              <span style={{ fontSize: 20, fontWeight: 800, color: balance >= 0 ? "#dc2626" : "#2563eb" }}>
                 {balance >= 0 ? "+" : ""}{wonShort(balance)}
               </span>
             </div>
@@ -1023,7 +1023,7 @@ export default function App() {
                   {[
                     { l: "총 지출", v: wonShort(yearStats.exp), c: "#fda4af" },
                     { l: "총 수입", v: wonShort(yearStats.inc), c: "#6ee7b7" },
-                    { l: "총 손익", v: (yBal >= 0 ? "+" : "") + wonShort(yBal), c: yBal >= 0 ? "#fff" : "#fca5a5" },
+                    { l: "총 손익", v: (yBal >= 0 ? "+" : "") + wonShort(yBal), c: yBal >= 0 ? "#fff" : "#93c5fd" },
                   ].map((x) => (
                     <div key={x.l}>
                       <div style={{ fontSize: 10, fontWeight: 600, color: "#94a3b8" }}>{x.l}</div>
@@ -1284,6 +1284,27 @@ export default function App() {
                 const shortAmt = (v) => v >= 100000000
                   ? (v / 100000000).toFixed(2).replace(/\.?0+$/, "") + "억"
                   : Math.round(v / 10000).toLocaleString() + "만";
+                // 숫자 라벨끼리 겹치면 일부를 건너뜀 (선택한 달·입력 중·마지막 달은 항상 표시)
+                const labelBox = (p) => {
+                  const isCur = p.month === month;
+                  const fs = isCur ? 10.5 : 8.5;
+                  const txt = p.incomplete ? "입력 중" : shortAmt(p.total);
+                  const w = [...txt].reduce((a, ch) => a + (/[가-힣]/.test(ch) ? fs : fs * 0.6), 0) + 2;
+                  const below = p.incomplete && p.y + 18 <= padTop + bodyH + 2;
+                  const base = below ? p.y + 18 : p.y - 10;
+                  return { l: p.x - w / 2, r: p.x + w / 2, t: base - fs, b: base + 1 };
+                };
+                const shownLabels = new Set();
+                const placed = [];
+                const order = pts.map((_, i) => i).sort((a, b) => {
+                  const pri = (i) => (pts[i].month === month || pts[i].incomplete ? 0 : i === pts.length - 1 ? 1 : i === 0 ? 2 : 3);
+                  return pri(a) - pri(b) || a - b;
+                });
+                order.forEach((i) => {
+                  const bx0 = labelBox(pts[i]);
+                  const hit = placed.some((q) => bx0.l < q.r && q.l < bx0.r && bx0.t < q.b && q.t < bx0.b);
+                  if (!hit || pts[i].month === month || pts[i].incomplete) { shownLabels.add(i); placed.push(bx0); }
+                });
                 const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
                 const areaPath = linePath + ` L ${pts[pts.length - 1].x} ${padTop + bodyH} L ${pts[0].x} ${padTop + bodyH} Z`;
                 return (
@@ -1323,10 +1344,12 @@ export default function App() {
                           ) : (
                             <circle cx={p.x} cy={p.y} r={isCur ? 5.5 : 3.5} fill={isCur ? "#6366f1" : "#a5b4fc"} stroke="#fff" strokeWidth="2" />
                           )}
-                          <text x={p.x} y={p.incomplete && p.y + 18 <= padTop + bodyH + 2 ? p.y + 18 : p.y - 10} textAnchor="middle" fontSize={isCur ? 10.5 : 8.5} fontWeight={isCur ? 800 : 600}
-                            fill={p.incomplete ? "#d97706" : isCur ? "#4f46e5" : "#94a3b8"}>
-                            {p.incomplete ? "입력 중" : shortAmt(p.total)}
-                          </text>
+                          {shownLabels.has(i) && (
+                            <text x={p.x} y={p.incomplete && p.y + 18 <= padTop + bodyH + 2 ? p.y + 18 : p.y - 10} textAnchor="middle" fontSize={isCur ? 10.5 : 8.5} fontWeight={isCur ? 800 : 600}
+                              fill={p.incomplete ? "#d97706" : isCur ? "#4f46e5" : "#94a3b8"}>
+                              {p.incomplete ? "입력 중" : shortAmt(p.total)}
+                            </text>
+                          )}
                           <text x={p.x} y={chartH - 3} textAnchor="middle" fontSize="10" fontWeight={isCur ? 800 : 500} fill={isCur ? "#0f172a" : "#94a3b8"}>
                             {p.month.replace(/^\d+\./, "")}
                           </text>
@@ -1524,7 +1547,7 @@ export default function App() {
                             + 메모 추가
                           </div>
                         )}
-                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?<span style={{color:a.amount>a.prevAmt?"#059669":"#dc2626",fontWeight:700}}>{a.amount>a.prevAmt?" ▲":" ▼"}</span>:""}</span></div>)}
+                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?<span style={{color:a.amount>a.prevAmt?"#dc2626":"#2563eb",fontWeight:700}}>{a.amount>a.prevAmt?" ▲":" ▼"}</span>:""}</span></div>)}
                         {/* Edit mode */}
                         {isEditing && (
                           <div style={{ marginTop: 6, marginLeft: 12 }}>
@@ -1661,7 +1684,7 @@ export default function App() {
                             >
                               <div style={{ fontSize: 12, fontWeight: 700, color: a.amount > 0 ? "#0f172a" : "#cbd5e1" }}>
                                 {a.amount > 0 ? wonShort(a.amount) : "미입력"}</div>
-                              {a.amount>0&&a.prevAmt>0&&(()=>{const p=((a.amount-a.prevAmt)/a.prevAmt*100);return <div style={{fontSize:9,fontWeight:600,color:p>=0?"#059669":"#dc2626"}}>전월{p>=0?"+":""}{p.toFixed(1)}%</div>})()}
+                              {a.amount>0&&a.prevAmt>0&&(()=>{const p=((a.amount-a.prevAmt)/a.prevAmt*100);return <div style={{fontSize:9,fontWeight:600,color:p>=0?"#dc2626":"#2563eb"}}>전월{p>=0?"+":""}{p.toFixed(1)}%</div>})()}
 
                             </div>
                           )}
@@ -1691,7 +1714,7 @@ export default function App() {
                             + 메모 추가
                           </div>
                         )}
-                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?<span style={{color:a.amount>a.prevAmt?"#059669":"#dc2626",fontWeight:700}}>{a.amount>a.prevAmt?" ▲":" ▼"}</span>:""}</span></div>)}
+                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?<span style={{color:a.amount>a.prevAmt?"#dc2626":"#2563eb",fontWeight:700}}>{a.amount>a.prevAmt?" ▲":" ▼"}</span>:""}</span></div>)}
                         {/* Edit mode */}
                         {isEditing && (
                           <div style={{ marginTop: 6, marginLeft: 12 }}>
