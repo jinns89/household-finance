@@ -1,43 +1,11 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { supabase } from "./supabase";
+import { loadState, saveState, requestPersist, uid, hashColor, PALETTE, DEFAULT_SETTINGS } from "./store";
+import { Onboarding, Settings } from "./Setup";
 
-// ── Constants ──
-const EXP_CATS = [
-  "제일(원리금상환)", "롯데(메인생활1)", "신한(서브생활1)",
-  "현대(서브생활1)", "개인용돈", "여행", "기타(댓글달기)",
-];
-const INC_CATS = ["진수월급", "아름월급", "현금"];
-
-const COLORS = {
-  "제일(원리금상환)": "#6366f1", "롯데(메인생활1)": "#f43f5e",
-  "신한(서브생활1)": "#3b82f6", "현대(서브생활1)": "#10b981",
-  "개인용돈": "#f59e0b", "여행": "#8b5cf6", "기타(댓글달기)": "#94a3b8",
-  "진수월급": "#0ea5e9", "아름월급": "#ec4899", "현금": "#84cc16",
-  "파킹(토스)": "#f59e0b", "예적금(토스)": "#3b82f6",
-  "주식+달러": "#8b5cf6", "주식+달러+금": "#8b5cf6",
-  "네이버CMA": "#10b981", "여행모임통장(토스)": "#06b6d4",
-  "주택청약": "#64748b", "퇴직금IRP(진수)": "#f43f5e",
-  "연금저축": "#ec4899", "연금저축(진수)": "#ec4899",
-  "연금저축(아름)": "#d946ef", "ISA(아름)": "#14b8a6",
-  "주식+CMA(진수)": "#6366f1",
-};
-
-const SHORT = {
-  "제일(원리금상환)": "원리금", "롯데(메인생활1)": "롯데",
-  "신한(서브생활1)": "신한", "현대(서브생활1)": "현대",
-  "개인용돈": "용돈", "여행": "여행", "기타(댓글달기)": "기타",
-  "진수월급": "진수", "아름월급": "아름", "현금": "현금",
-};
+// 카테고리 색 (App 렌더 시 사용자 설정으로 갱신됨)
+let COLORS = {};
 
 const DAYS_KR = ["일", "월", "화", "수", "목", "금", "토"];
-
-// Asset groups
-const SAVINGS_NAMES = ["예적금(토스)", "주택청약", "네이버CMA", "파킹(토스)", "여행모임통장(토스)"];
-const INVEST_NAMES = [
-  "주식+달러", "주식+달러+금", "연금저축", "연금저축(진수)", "연금저축(아름)",
-  "ISA(아름)", "주식+CMA(진수)", "퇴직금IRP(진수)",
-];
-
 
 // ── Helpers ──
 function tl(dateStr) {
@@ -91,9 +59,6 @@ function parseMonthKey(m) {
   return p ? parseInt(p[1]) * 100 + parseInt(p[2]) : 0;
 }
 
-function uid() {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-}
 
 function pctBadge(current, prev) {
   if (!prev || prev === 0) return null;
@@ -171,7 +136,7 @@ function DonutCard({ title, items, total, centerLabel, centerColor }) {
             {items.map((it) => (
               <div key={it.c} style={{ display: "flex", alignItems: "center", gap: 6, padding: "3px 0" }}>
                 <div style={{ width: 8, height: 8, borderRadius: 2, background: COLORS[it.c] || "#94a3b8", flexShrink: 0 }} />
-                <span style={{ fontSize: 12, fontWeight: 600, color: "#475569", flex: 1, whiteSpace: "nowrap" }}>{SHORT[it.c] || it.c}</span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: "#475569", flex: 1, whiteSpace: "nowrap" }}>{it.c}</span>
                 <span style={{ fontSize: 12, fontWeight: 800, color: "#0f172a", width: 40, textAlign: "right" }}>
                   {total > 0 ? Math.round((it.a / total) * 100) : 0}%
                 </span>
@@ -284,7 +249,7 @@ function MonthlyTrend({ data, type, month, onSelectMonth, baseColor }) {
             <button key={c || "all"} onClick={() => setCat(c)} style={{
               flexShrink: 0, padding: "4px 10px", borderRadius: 14, cursor: "pointer", fontSize: 11, fontWeight: 700,
               border: "1.5px solid " + (on ? cc : "#e2e8f0"), background: on ? cc : "#fff", color: on ? "#fff" : "#64748b",
-            }}>{c ? (SHORT[c] || c) : "전체"}</button>
+            }}>{c || "전체"}</button>
           );
         })}
       </div>
@@ -339,6 +304,11 @@ function MonthlyTrend({ data, type, month, onSelectMonth, baseColor }) {
 // ═══════════════════════════════════════════
 export default function App() {
   const [data, setData] = useState([]);
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [onboarded, setOnboarded] = useState(true);
+  const [lastBackup, setLastBackup] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [saveError, setSaveError] = useState(false);
   const [assets, setAssets] = useState([]);
   const [assetItems, setAssetItems] = useState([]); // asset_items: { name, grp: savings|invest|debt, hidden }
   const [showHidden, setShowHidden] = useState(false);
@@ -355,7 +325,7 @@ export default function App() {
   const [formType, setFormType] = useState("expense");
   const [editId, setEditId] = useState(null);
   const [fDate, setFDate] = useState(() => localToday());
-  const [fCat, setFCat] = useState("롯데(메인생활1)");
+  const [fCat, setFCat] = useState("");
   const [fAmt, setFAmt] = useState("");
   const [fMemo, setFMemo] = useState("");
 
@@ -373,86 +343,62 @@ export default function App() {
   const [newAssetAmt, setNewAssetAmt] = useState("");
   const [newAssetGroup, setNewAssetGroup] = useState("savings"); // savings or invest
 
-  // ── Supabase Data Layer ──
+  // ── 로컬 데이터 ──
+  function applyState(st) {
+    setSettings(st.settings);
+    setOnboarded(st.onboarded);
+    setData(st.transactions);
+    setAssets(st.assets);
+    setAssetItems(st.assetItems);
+    setInvestMemos(st.memos);
+    setLastBackup(st.lastBackup);
+  }
+
   useEffect(() => {
-    async function load() {
-      // Load transactions
-      const { data: txns } = await supabase
-        .from("transactions")
-        .select("*")
-        .order("date", { ascending: true });
-      if (txns) {
-        setData(txns.map((t) => ({
-          id: t.id, date: t.date, category: t.category,
-          amount: t.amount, memo: t.memo || "", type: t.type,
-        })));
-      }
-
-      // Load assets
-      const { data: ast } = await supabase
-        .from("assets")
-        .select("*");
-      if (ast) {
-        setAssets(ast.map((a) => ({ id: a.id, name: a.name, month: a.month, amount: a.amount })));
-      }
-
-      // Load asset item groups (테이블이 아직 없으면 무시하고 기본 목록으로 동작)
-      const { data: items, error: itemsErr } = await supabase.from("asset_items").select("*");
-      if (items && !itemsErr) {
-        setAssetItems(items.map((i) => ({ name: i.name, grp: i.grp, hidden: !!i.hidden })));
-      }
-
-      // Load invest memos
-      const { data: memos } = await supabase
-        .from("invest_memos")
-        .select("*");
-      if (memos) {
-        const obj = {};
-        memos.forEach((m) => {
-          if (!obj[m.month]) obj[m.month] = {};
-          obj[m.month][m.asset_name] = m.memo;
-        });
-        setInvestMemos(obj);
-      }
-
-      setReady(true);
-    }
-    load();
+    applyState(loadState());
+    requestPersist();
+    setReady(true);
   }, []);
+
+  // 변경될 때마다 자동 저장
+  useEffect(() => {
+    if (!ready) return;
+    const ok = saveState({
+      version: 1, onboarded, settings, transactions: data, assets, assetItems, memos: investMemos, lastBackup,
+    });
+    setSaveError(!ok);
+  }, [ready, onboarded, settings, data, assets, assetItems, investMemos, lastBackup]);
+
+  const EXP_CATS = settings.expenseCats;
+  const INC_CATS = settings.incomeCats;
+  COLORS = useMemo(() => {
+    const m = {};
+    assets.forEach((a) => { m[a.name] = hashColor(a.name); });
+    assetItems.forEach((i) => { m[i.name] = hashColor(i.name); });
+    INC_CATS.forEach((c, i) => { m[c] = PALETTE[(i + 1) % PALETTE.length]; });
+    EXP_CATS.forEach((c, i) => { m[c] = PALETTE[i % PALETTE.length]; });
+    return m;
+  }, [assets, assetItems, INC_CATS, EXP_CATS]);
 
   // Transaction CRUD
   const addTransaction = useCallback(async (entry) => {
-    const row = { type: entry.type, date: entry.date, category: entry.category, amount: entry.amount, memo: entry.memo || "" };
-    const { data: inserted } = await supabase.from("transactions").insert(row).select().single();
-    if (inserted) setData((prev) => [...prev, { ...inserted, memo: inserted.memo || "" }]);
+    const row = { id: uid(), type: entry.type, date: entry.date, category: entry.category, amount: entry.amount, memo: entry.memo || "" };
+    setData((prev) => [...prev, row]);
   }, []);
 
   const updateTransaction = useCallback(async (id, entry) => {
     const row = { type: entry.type, date: entry.date, category: entry.category, amount: entry.amount, memo: entry.memo || "" };
-    await supabase.from("transactions").update(row).eq("id", id);
     setData((prev) => prev.map((e) => e.id === id ? { ...e, ...row } : e));
   }, []);
 
   const deleteTransaction = useCallback(async (id) => {
-    await supabase.from("transactions").delete().eq("id", id);
     setData((prev) => prev.filter((e) => e.id !== id));
   }, []);
 
-  // Asset save (upsert)
-  const saveAssets = useCallback(async (next) => {
-    setAssets(next);
-  }, []);
-
-  // Invest memo save
+  // 자산 메모 저장
   const saveItemMemo = useCallback(async (monthKey, itemName, text) => {
-    const monthData = investMemos[monthKey] || {};
-    const next = { ...investMemos, [monthKey]: { ...monthData, [itemName]: text } };
-    setInvestMemos(next);
-    await supabase.from("invest_memos").upsert(
-      { month: monthKey, asset_name: itemName, memo: text },
-      { onConflict: "month,asset_name" }
-    );
-  }, [investMemos]);
+    setInvestMemos((prev) => ({ ...prev, [monthKey]: { ...(prev[monthKey] || {}), [itemName]: text } }));
+  }, []);
 
   // ── Derived ──
   const allMonths = useMemo(() => {
@@ -479,7 +425,6 @@ export default function App() {
   const groupOf = useCallback((name) => {
     const it = assetItems.find((i) => i.name === name);
     if (it) return it.grp;
-    if (INVEST_NAMES.includes(name)) return "invest";
     return "savings";
   }, [assetItems]);
 
@@ -546,13 +491,13 @@ export default function App() {
     const m = {};
     mExp.forEach((e) => { m[e.category] = (m[e.category] || 0) + e.amount; });
     return EXP_CATS.filter((c) => m[c]).map((c) => ({ c, a: m[c] })).sort((a, b) => b.a - a.a);
-  }, [mExp]);
+  }, [mExp, EXP_CATS]);
 
   const incByCat = useMemo(() => {
     const m = {};
     mInc.forEach((e) => { m[e.category] = (m[e.category] || 0) + e.amount; });
     return INC_CATS.filter((c) => m[c]).map((c) => ({ c, a: m[c] })).sort((a, b) => b.a - a.a);
-  }, [mInc]);
+  }, [mInc, INC_CATS]);
 
   // ── 연간 집계 (선택된 월의 연도 기준) ──
   const selYear = month.match(/^(\d+)\./)?.[1] || "";
@@ -575,26 +520,15 @@ export default function App() {
       incByCat: sumBy(yInc, INC_CATS),
       range: ms.length ? (ms[0] === ms[ms.length - 1] ? ms[0] + "월" : ms[0] + "~" + ms[ms.length - 1] + "월") : "",
     };
-  }, [data, selYear]);
+  }, [data, selYear, EXP_CATS, INC_CATS]);
 
   // ── Asset actions ──
   async function updateAssetAmount(assetName, monthKey, newAmount) {
-    // Upsert to Supabase
-    const { data: upserted } = await supabase
-      .from("assets")
-      .upsert({ name: assetName, month: monthKey, amount: newAmount }, { onConflict: "name,month" })
-      .select()
-      .single();
-
-    // Update local state
-    const exists = assets.find((a) => a.name === assetName && a.month === monthKey);
-    if (exists) {
-      setAssets((prev) => prev.map((a) =>
-        a.name === assetName && a.month === monthKey ? { ...a, amount: newAmount, id: upserted?.id || a.id } : a
-      ));
-    } else {
-      setAssets((prev) => [...prev, { id: upserted?.id, name: assetName, month: monthKey, amount: newAmount }]);
-    }
+    setAssets((prev) => {
+      const exists = prev.find((a) => a.name === assetName && a.month === monthKey);
+      if (exists) return prev.map((a) => (a.name === assetName && a.month === monthKey ? { ...a, amount: newAmount } : a));
+      return [...prev, { id: uid(), name: assetName, month: monthKey, amount: newAmount }];
+    });
   }
 
   // Get item template: all unique asset names from the most recent month that has data
@@ -643,11 +577,6 @@ export default function App() {
       alert("이미 있는 항목 이름이에요.");
       return false;
     }
-    const { error } = await supabase.from("asset_items").upsert({ name, grp, hidden: false }, { onConflict: "name" });
-    if (error) {
-      alert("항목 추가에 실패했어요. Supabase에 asset_items 테이블이 있는지 확인해주세요.\n\n" + error.message);
-      return false;
-    }
     setAssetItems((prev) => [...prev.filter((i) => i.name !== name), { name, grp, hidden: false }]);
     return true;
   }
@@ -661,11 +590,6 @@ export default function App() {
         + "\n맨 아래 '숨긴 항목'에서 언제든 다시 표시할 수 있어요.";
       if (!window.confirm(msg)) return;
     }
-    const { error } = await supabase.from("asset_items").upsert({ name, grp, hidden }, { onConflict: "name" });
-    if (error) {
-      alert("변경에 실패했어요. Supabase에 asset_items 테이블이 있는지 확인해주세요.\n\n" + error.message);
-      return;
-    }
     setAssetItems((prev) => [...prev.filter((i) => i.name !== name), { name, grp, hidden }]);
     setEditingItem(null);
   }
@@ -673,7 +597,7 @@ export default function App() {
   // ── Form actions ──
   function resetForm() {
     setFDate(localToday());
-    setFCat("롯데(메인생활1)");
+    setFCat(EXP_CATS[0] || "");
     setFAmt("");
     setFMemo("");
     setEditId(null);
@@ -682,7 +606,7 @@ export default function App() {
   function openAdd(type) {
     resetForm();
     setFormType(type);
-    setFCat(type === "income" ? "진수월급" : "롯데(메인생활1)");
+    setFCat(type === "income" ? INC_CATS[0] : EXP_CATS[0]);
     setFDate(defaultDateFor(month)); // 선택된 월 기준으로 날짜 세팅
     setFormOpen(true);
   }
@@ -732,6 +656,30 @@ export default function App() {
     );
   }
 
+  const fullState = { version: 1, onboarded, settings, transactions: data, assets, assetItems, memos: investMemos, lastBackup };
+
+  if (!onboarded) {
+    return (
+      <Onboarding
+        onDone={({ settings: st, assetItems: items }) => { setSettings(st); setAssetItems(items); setOnboarded(true); setTab("home"); }}
+        onRestore={(st) => { applyState(st); setTab("home"); }}
+      />
+    );
+  }
+
+  if (settingsOpen) {
+    return (
+      <Settings
+        state={fullState}
+        onChange={(st) => { applyState(st); if (!st.onboarded) setSettingsOpen(false); }}
+        onClose={() => setSettingsOpen(false)}
+      />
+    );
+  }
+
+  const backupDays = lastBackup ? Math.floor((Date.now() - new Date(lastBackup).getTime()) / 86400000) : null;
+  const needBackup = (data.length >= 10 || assets.length > 0) && (backupDays === null || backupDays > 30);
+
   const cats = formType === "income" ? INC_CATS : EXP_CATS;
 
   return (
@@ -746,8 +694,11 @@ export default function App() {
         background: "#fff", borderBottom: "1px solid #e2e8f0",
         padding: "14px 20px 10px", position: "sticky", top: 0, zIndex: 10,
       }}>
-        <h1 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: "#0f172a", letterSpacing: "-0.03em" }}>
-          아름 💜 진수네
+        <h1 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: "#0f172a", letterSpacing: "-0.03em", display: "flex", alignItems: "center", gap: 6 }}>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 190 }}>{settings.title}</span>
+          {!formOpen && (
+            <button onClick={() => setSettingsOpen(true)} aria-label="설정" style={{ border: "none", background: "none", fontSize: 17, color: "#94a3b8", cursor: "pointer", padding: "0 2px" }}>⚙</button>
+          )}
         </h1>
         {!formOpen && (() => {
           // 연도 선택 + 1~12월 그리드
@@ -832,7 +783,7 @@ export default function App() {
                   key={t}
                   onClick={() => {
                     setFormType(t);
-                    setFCat(t === "income" ? "진수월급" : "롯데(메인생활1)");
+                    setFCat(t === "income" ? INC_CATS[0] : EXP_CATS[0]);
                   }}
                   style={{
                     flex: 1, padding: "8px 0", borderRadius: 8, border: "none",
@@ -879,7 +830,7 @@ export default function App() {
                         : "#64748b",
                     }}
                   >
-                    {SHORT[c] || c}
+                    {c}
                   </button>
                 ))}
               </div>
@@ -946,6 +897,19 @@ export default function App() {
       {/* ===== HOME ===== */}
       {!formOpen && tab === "home" && (
         <div style={{ padding: "14px 18px" }}>
+          {saveError && (
+            <div style={{ ...card, background: "#fef2f2", border: "1px solid #fecaca", fontSize: 12, color: "#991b1b", lineHeight: 1.6 }}>
+              ⚠️ 저장에 실패했어요. 브라우저의 개인정보 보호(시크릿) 모드에서는 저장이 안 될 수 있어요.
+            </div>
+          )}
+          {needBackup && (
+            <div onClick={() => setSettingsOpen(true)} style={{ ...card, background: "#fffbeb", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: "#92400e" }}>
+                📦 {backupDays === null ? "아직 백업한 적이 없어요" : "마지막 백업이 " + backupDays + "일 전이에요"}
+              </span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: "#b45309" }}>백업하기 ›</span>
+            </div>
+          )}
           {/* Expense / Income */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
             <div style={card}>
@@ -1072,7 +1036,7 @@ export default function App() {
                   background: (COLORS[item.c] || "#94a3b8") + "14",
                   fontSize: 11, fontWeight: 600, color: COLORS[item.c] || "#94a3b8",
                 }}>
-                  {SHORT[item.c]} {wonShort(item.a)}
+                  {item.c} {wonShort(item.a)}
                 </span>
               ))}
             </div>
@@ -1097,7 +1061,7 @@ export default function App() {
               <div style={{ width: 4, height: 32, borderRadius: 2, background: COLORS[e.category] || "#94a3b8", flexShrink: 0 }} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: "#334155" }}>{SHORT[e.category] || e.category}</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: "#334155" }}>{e.category}</span>
                   <span style={{ fontSize: 14, fontWeight: 700, color: "#0f172a" }}>{won(e.amount)}</span>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", marginTop: 2 }}>
@@ -1143,7 +1107,7 @@ export default function App() {
               <div style={{ width: 4, height: 32, borderRadius: 2, background: COLORS[e.category] || "#94a3b8", flexShrink: 0 }} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: "#334155" }}>{SHORT[e.category] || e.category}</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: "#334155" }}>{e.category}</span>
                   <span style={{ fontSize: 14, fontWeight: 700, color: "#059669" }}>+{won(e.amount)}</span>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", marginTop: 2 }}>
@@ -1471,7 +1435,7 @@ export default function App() {
                       </div>
                     );
                   })}
-                  <AddItemRow color="#3b82f6" placeholder="예: 적금(카카오)" onAdd={(n) => addAssetItem(n, "savings")} />
+                  <AddItemRow color="#3b82f6" placeholder="예: 파킹통장" onAdd={(n) => addAssetItem(n, "savings")} />
                 </div>
               )}
 
@@ -1637,7 +1601,7 @@ export default function App() {
                       </div>
                     );
                   })}
-                  <AddItemRow color="#8b5cf6" placeholder="예: 연금저축(진수)" onAdd={(n) => addAssetItem(n, "invest")} />
+                  <AddItemRow color="#8b5cf6" placeholder="예: 연금저축" onAdd={(n) => addAssetItem(n, "invest")} />
                 </div>
               )}
 
