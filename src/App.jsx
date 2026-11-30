@@ -1341,8 +1341,18 @@ export default function App() {
                       const textW = [...label].reduce((w, ch) => w + (/[가-힣]/.test(ch) ? 10.5 : ch === " " ? 3.5 : 6.4), 0);
                       const boxW = textW + 16, boxH = 22;
                       const bx = Math.min(W - boxW - 2, Math.max(2, hp.x - boxW / 2));
-                      const above = hp.y - 14 - boxH >= 0;
-                      const by = above ? hp.y - 14 - boxH : hp.y + 12;
+                      // 말풍선이 걸치는 범위의 숫자들을 가리지 않도록 위치 계산
+                      const labelBelow = (q) => q.incomplete && q.y + 18 <= padTop + bodyH + 2;
+                      const span = pts.filter((q) => q.x >= bx - 16 && q.x <= bx + boxW + 16);
+                      const topLimit = Math.min(...span.map((q) => (labelBelow(q) ? q.y - 6 : q.y - 22)));
+                      const bottomLimit = Math.max(...span.map((q) => (labelBelow(q) ? q.y + 22 : q.y + 6)));
+                      const aboveY = topLimit - 3 - boxH;
+                      const belowY = bottomLimit + 3;
+                      // 왼쪽 위엔 "자산 추이" 제목이 있으니, 제목이 없는 구역에서만 위 여백을 더 씀
+                      const minTop = bx > 140 ? -30 : -10;
+                      const by = aboveY >= minTop ? aboveY
+                        : belowY + boxH <= chartH - 14 ? belowY
+                        : Math.max(minTop, aboveY);
                       return (
                         <g style={{ pointerEvents: "none" }}>
                           <rect x={bx} y={by} width={boxW} height={boxH} rx="6" fill="#0f172a" opacity="0.92" />
