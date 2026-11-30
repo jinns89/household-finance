@@ -1,11 +1,43 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { loadState, saveState, requestPersist, uid, hashColor, PALETTE, DEFAULT_SETTINGS } from "./store";
-import { Onboarding, Settings } from "./Setup";
+import { supabase } from "./supabase";
 
-// 카테고리 색 (App 렌더 시 사용자 설정으로 갱신됨)
-let COLORS = {};
+// ── Constants ──
+const EXP_CATS = [
+  "제일(원리금상환)", "롯데(메인생활1)", "신한(서브생활1)",
+  "현대(서브생활1)", "개인용돈", "여행", "기타(댓글달기)",
+];
+const INC_CATS = ["진수월급", "아름월급", "현금"];
+
+const COLORS = {
+  "제일(원리금상환)": "#6366f1", "롯데(메인생활1)": "#f43f5e",
+  "신한(서브생활1)": "#3b82f6", "현대(서브생활1)": "#10b981",
+  "개인용돈": "#f59e0b", "여행": "#8b5cf6", "기타(댓글달기)": "#94a3b8",
+  "진수월급": "#0ea5e9", "아름월급": "#ec4899", "현금": "#84cc16",
+  "파킹(토스)": "#f59e0b", "예적금(토스)": "#3b82f6",
+  "주식+달러": "#8b5cf6", "주식+달러+금": "#8b5cf6",
+  "네이버CMA": "#10b981", "여행모임통장(토스)": "#06b6d4",
+  "주택청약": "#64748b", "퇴직금IRP(진수)": "#f43f5e",
+  "연금저축": "#ec4899", "연금저축(진수)": "#ec4899",
+  "연금저축(아름)": "#d946ef", "ISA(아름)": "#14b8a6",
+  "주식+CMA(진수)": "#6366f1",
+};
+
+const SHORT = {
+  "제일(원리금상환)": "원리금", "롯데(메인생활1)": "롯데",
+  "신한(서브생활1)": "신한", "현대(서브생활1)": "현대",
+  "개인용돈": "용돈", "여행": "여행", "기타(댓글달기)": "기타",
+  "진수월급": "진수", "아름월급": "아름", "현금": "현금",
+};
 
 const DAYS_KR = ["일", "월", "화", "수", "목", "금", "토"];
+
+// Asset groups
+const SAVINGS_NAMES = ["예적금(토스)", "주택청약", "네이버CMA", "파킹(토스)", "여행모임통장(토스)"];
+const INVEST_NAMES = [
+  "주식+달러", "주식+달러+금", "연금저축", "연금저축(진수)", "연금저축(아름)",
+  "ISA(아름)", "주식+CMA(진수)", "퇴직금IRP(진수)",
+];
+
 
 // ── Helpers ──
 function tl(dateStr) {
@@ -59,6 +91,9 @@ function parseMonthKey(m) {
   return p ? parseInt(p[1]) * 100 + parseInt(p[2]) : 0;
 }
 
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
 
 function pctBadge(current, prev) {
   if (!prev || prev === 0) return null;
@@ -136,7 +171,7 @@ function DonutCard({ title, items, total, centerLabel, centerColor }) {
             {items.map((it) => (
               <div key={it.c} style={{ display: "flex", alignItems: "center", gap: 6, padding: "3px 0" }}>
                 <div style={{ width: 8, height: 8, borderRadius: 2, background: COLORS[it.c] || "#94a3b8", flexShrink: 0 }} />
-                <span style={{ fontSize: 12, fontWeight: 600, color: "#475569", flex: 1, whiteSpace: "nowrap" }}>{it.c}</span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: "#475569", flex: 1, whiteSpace: "nowrap" }}>{SHORT[it.c] || it.c}</span>
                 <span style={{ fontSize: 12, fontWeight: 800, color: "#0f172a", width: 40, textAlign: "right" }}>
                   {total > 0 ? Math.round((it.a / total) * 100) : 0}%
                 </span>
@@ -249,7 +284,7 @@ function MonthlyTrend({ data, type, month, onSelectMonth, baseColor }) {
             <button key={c || "all"} onClick={() => setCat(c)} style={{
               flexShrink: 0, padding: "4px 10px", borderRadius: 14, cursor: "pointer", fontSize: 11, fontWeight: 700,
               border: "1.5px solid " + (on ? cc : "#e2e8f0"), background: on ? cc : "#fff", color: on ? "#fff" : "#64748b",
-            }}>{c || "전체"}</button>
+            }}>{c ? (SHORT[c] || c) : "전체"}</button>
           );
         })}
       </div>
@@ -304,11 +339,6 @@ function MonthlyTrend({ data, type, month, onSelectMonth, baseColor }) {
 // ═══════════════════════════════════════════
 export default function App() {
   const [data, setData] = useState([]);
-  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
-  const [onboarded, setOnboarded] = useState(true);
-  const [lastBackup, setLastBackup] = useState(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [saveError, setSaveError] = useState(false);
   const [assets, setAssets] = useState([]);
   const [assetItems, setAssetItems] = useState([]); // asset_items: { name, grp: savings|invest|debt, hidden }
   const [showHidden, setShowHidden] = useState(false);
@@ -325,13 +355,14 @@ export default function App() {
   const [formType, setFormType] = useState("expense");
   const [editId, setEditId] = useState(null);
   const [fDate, setFDate] = useState(() => localToday());
-  const [fCat, setFCat] = useState("");
+  const [fCat, setFCat] = useState("롯데(메인생활1)");
   const [fAmt, setFAmt] = useState("");
   const [fMemo, setFMemo] = useState("");
 
   // Investment memos: { "2026.6월": { "주식+달러+금": "손익률 13%", ... } }
   const [investMemos, setInvestMemos] = useState({});
-  const [editingItem, setEditingItem] = useState(null); // asset name being edited
+  const [editingItem, setEditingItem] = useState(null);
+  const [copyingPrev, setCopyingPrev] = useState(false); // asset name being edited
   const [itemDraft, setItemDraft] = useState("");
 
   // Asset editing
@@ -343,62 +374,86 @@ export default function App() {
   const [newAssetAmt, setNewAssetAmt] = useState("");
   const [newAssetGroup, setNewAssetGroup] = useState("savings"); // savings or invest
 
-  // ── 로컬 데이터 ──
-  function applyState(st) {
-    setSettings(st.settings);
-    setOnboarded(st.onboarded);
-    setData(st.transactions);
-    setAssets(st.assets);
-    setAssetItems(st.assetItems);
-    setInvestMemos(st.memos);
-    setLastBackup(st.lastBackup);
-  }
-
+  // ── Supabase Data Layer ──
   useEffect(() => {
-    applyState(loadState());
-    requestPersist();
-    setReady(true);
+    async function load() {
+      // Load transactions
+      const { data: txns } = await supabase
+        .from("transactions")
+        .select("*")
+        .order("date", { ascending: true });
+      if (txns) {
+        setData(txns.map((t) => ({
+          id: t.id, date: t.date, category: t.category,
+          amount: t.amount, memo: t.memo || "", type: t.type,
+        })));
+      }
+
+      // Load assets
+      const { data: ast } = await supabase
+        .from("assets")
+        .select("*");
+      if (ast) {
+        setAssets(ast.map((a) => ({ id: a.id, name: a.name, month: a.month, amount: a.amount })));
+      }
+
+      // Load asset item groups (테이블이 아직 없으면 무시하고 기본 목록으로 동작)
+      const { data: items, error: itemsErr } = await supabase.from("asset_items").select("*");
+      if (items && !itemsErr) {
+        setAssetItems(items.map((i) => ({ name: i.name, grp: i.grp, hidden: !!i.hidden })));
+      }
+
+      // Load invest memos
+      const { data: memos } = await supabase
+        .from("invest_memos")
+        .select("*");
+      if (memos) {
+        const obj = {};
+        memos.forEach((m) => {
+          if (!obj[m.month]) obj[m.month] = {};
+          obj[m.month][m.asset_name] = m.memo;
+        });
+        setInvestMemos(obj);
+      }
+
+      setReady(true);
+    }
+    load();
   }, []);
-
-  // 변경될 때마다 자동 저장
-  useEffect(() => {
-    if (!ready) return;
-    const ok = saveState({
-      version: 1, onboarded, settings, transactions: data, assets, assetItems, memos: investMemos, lastBackup,
-    });
-    setSaveError(!ok);
-  }, [ready, onboarded, settings, data, assets, assetItems, investMemos, lastBackup]);
-
-  const EXP_CATS = settings.expenseCats;
-  const INC_CATS = settings.incomeCats;
-  COLORS = useMemo(() => {
-    const m = {};
-    assets.forEach((a) => { m[a.name] = hashColor(a.name); });
-    assetItems.forEach((i) => { m[i.name] = hashColor(i.name); });
-    INC_CATS.forEach((c, i) => { m[c] = PALETTE[(i + 1) % PALETTE.length]; });
-    EXP_CATS.forEach((c, i) => { m[c] = PALETTE[i % PALETTE.length]; });
-    return m;
-  }, [assets, assetItems, INC_CATS, EXP_CATS]);
 
   // Transaction CRUD
   const addTransaction = useCallback(async (entry) => {
-    const row = { id: uid(), type: entry.type, date: entry.date, category: entry.category, amount: entry.amount, memo: entry.memo || "" };
-    setData((prev) => [...prev, row]);
+    const row = { type: entry.type, date: entry.date, category: entry.category, amount: entry.amount, memo: entry.memo || "" };
+    const { data: inserted } = await supabase.from("transactions").insert(row).select().single();
+    if (inserted) setData((prev) => [...prev, { ...inserted, memo: inserted.memo || "" }]);
   }, []);
 
   const updateTransaction = useCallback(async (id, entry) => {
     const row = { type: entry.type, date: entry.date, category: entry.category, amount: entry.amount, memo: entry.memo || "" };
+    await supabase.from("transactions").update(row).eq("id", id);
     setData((prev) => prev.map((e) => e.id === id ? { ...e, ...row } : e));
   }, []);
 
   const deleteTransaction = useCallback(async (id) => {
+    await supabase.from("transactions").delete().eq("id", id);
     setData((prev) => prev.filter((e) => e.id !== id));
   }, []);
 
-  // 자산 메모 저장
-  const saveItemMemo = useCallback(async (monthKey, itemName, text) => {
-    setInvestMemos((prev) => ({ ...prev, [monthKey]: { ...(prev[monthKey] || {}), [itemName]: text } }));
+  // Asset save (upsert)
+  const saveAssets = useCallback(async (next) => {
+    setAssets(next);
   }, []);
+
+  // Invest memo save
+  const saveItemMemo = useCallback(async (monthKey, itemName, text) => {
+    const monthData = investMemos[monthKey] || {};
+    const next = { ...investMemos, [monthKey]: { ...monthData, [itemName]: text } };
+    setInvestMemos(next);
+    await supabase.from("invest_memos").upsert(
+      { month: monthKey, asset_name: itemName, memo: text },
+      { onConflict: "month,asset_name" }
+    );
+  }, [investMemos]);
 
   // ── Derived ──
   const allMonths = useMemo(() => {
@@ -425,6 +480,7 @@ export default function App() {
   const groupOf = useCallback((name) => {
     const it = assetItems.find((i) => i.name === name);
     if (it) return it.grp;
+    if (INVEST_NAMES.includes(name)) return "invest";
     return "savings";
   }, [assetItems]);
 
@@ -491,13 +547,13 @@ export default function App() {
     const m = {};
     mExp.forEach((e) => { m[e.category] = (m[e.category] || 0) + e.amount; });
     return EXP_CATS.filter((c) => m[c]).map((c) => ({ c, a: m[c] })).sort((a, b) => b.a - a.a);
-  }, [mExp, EXP_CATS]);
+  }, [mExp]);
 
   const incByCat = useMemo(() => {
     const m = {};
     mInc.forEach((e) => { m[e.category] = (m[e.category] || 0) + e.amount; });
     return INC_CATS.filter((c) => m[c]).map((c) => ({ c, a: m[c] })).sort((a, b) => b.a - a.a);
-  }, [mInc, INC_CATS]);
+  }, [mInc]);
 
   // ── 연간 집계 (선택된 월의 연도 기준) ──
   const selYear = month.match(/^(\d+)\./)?.[1] || "";
@@ -520,15 +576,26 @@ export default function App() {
       incByCat: sumBy(yInc, INC_CATS),
       range: ms.length ? (ms[0] === ms[ms.length - 1] ? ms[0] + "월" : ms[0] + "~" + ms[ms.length - 1] + "월") : "",
     };
-  }, [data, selYear, EXP_CATS, INC_CATS]);
+  }, [data, selYear]);
 
   // ── Asset actions ──
   async function updateAssetAmount(assetName, monthKey, newAmount) {
-    setAssets((prev) => {
-      const exists = prev.find((a) => a.name === assetName && a.month === monthKey);
-      if (exists) return prev.map((a) => (a.name === assetName && a.month === monthKey ? { ...a, amount: newAmount } : a));
-      return [...prev, { id: uid(), name: assetName, month: monthKey, amount: newAmount }];
-    });
+    // Upsert to Supabase
+    const { data: upserted } = await supabase
+      .from("assets")
+      .upsert({ name: assetName, month: monthKey, amount: newAmount }, { onConflict: "name,month" })
+      .select()
+      .single();
+
+    // Update local state
+    const exists = assets.find((a) => a.name === assetName && a.month === monthKey);
+    if (exists) {
+      setAssets((prev) => prev.map((a) =>
+        a.name === assetName && a.month === monthKey ? { ...a, amount: newAmount, id: upserted?.id || a.id } : a
+      ));
+    } else {
+      setAssets((prev) => [...prev, { id: upserted?.id, name: assetName, month: monthKey, amount: newAmount }]);
+    }
   }
 
   // Get item template: all unique asset names from the most recent month that has data
@@ -540,6 +607,40 @@ export default function App() {
   }, [assets, assetItems, month]);
 
   const hiddenItems = useMemo(() => assetItems.filter((i) => i.hidden), [assetItems]);
+
+  // ── 입력 중인 달 판별 ──
+  // 직전 기록 달에 있던 항목(숨김·부채 제외) 중 해당 달에 아직 금액이 없는 항목들
+  const missingFor = useCallback((m) => {
+    const cur = parseMonthKey(m);
+    const prevs = allMonths.filter((x) => parseMonthKey(x) < cur && assets.some((a) => a.month === x && groupOf(a.name) !== "debt"));
+    const pm = prevs.length ? prevs[prevs.length - 1] : null;
+    if (!pm) return [];
+    const have = new Set(assets.filter((a) => a.month === m).map((a) => a.name));
+    return assets
+      .filter((a) => a.month === pm && groupOf(a.name) !== "debt" && !have.has(a.name) && !assetItems.find((i) => i.name === a.name)?.hidden)
+      .map((a) => ({ name: a.name, amount: a.amount, grp: groupOf(a.name), from: pm }));
+  }, [assets, allMonths, assetItems, groupOf]);
+  const missingNow = useMemo(() => missingFor(month), [missingFor, month]);
+  const assetIncomplete = mAst.length > 0 && missingNow.length > 0;
+  const savingsIncomplete = missingNow.some((x) => x.grp === "savings");
+  const investIncomplete = missingNow.some((x) => x.grp === "invest");
+
+  // 비어 있는 항목만 직전 달 값으로 한 번에 채우기 (이미 입력한 항목은 건드리지 않음)
+  async function copyPrevAssets() {
+    const rows = missingNow.map((x) => ({ name: x.name, month, amount: x.amount }));
+    if (!rows.length || copyingPrev) return;
+    const from = missingNow[0].from;
+    if (!window.confirm(from + " 값으로 " + rows.length + "개 항목을 채울까요?\n\n이미 입력한 항목은 그대로 두고, 비어 있는 항목만 채워요.")) return;
+    setCopyingPrev(true);
+    const { data: upserted, error } = await supabase.from("assets").upsert(rows, { onConflict: "name,month" }).select();
+    setCopyingPrev(false);
+    if (error) { alert("가져오기에 실패했어요. 잠시 후 다시 시도해주세요.\n\n" + error.message); return; }
+    const back = Array.isArray(upserted) ? upserted : [];
+    setAssets((prev) => [
+      ...prev.filter((a) => !(a.month === month && rows.some((r) => r.name === a.name))),
+      ...rows.map((r) => ({ ...r, id: back.find((u) => u.name === r.name && u.month === month)?.id })),
+    ]);
+  }
 
   // For current month: get existing values, or 0 for template items
   const currentSavings = useMemo(() => {
@@ -577,6 +678,11 @@ export default function App() {
       alert("이미 있는 항목 이름이에요.");
       return false;
     }
+    const { error } = await supabase.from("asset_items").upsert({ name, grp, hidden: false }, { onConflict: "name" });
+    if (error) {
+      alert("항목 추가에 실패했어요. Supabase에 asset_items 테이블이 있는지 확인해주세요.\n\n" + error.message);
+      return false;
+    }
     setAssetItems((prev) => [...prev.filter((i) => i.name !== name), { name, grp, hidden: false }]);
     return true;
   }
@@ -590,6 +696,11 @@ export default function App() {
         + "\n맨 아래 '숨긴 항목'에서 언제든 다시 표시할 수 있어요.";
       if (!window.confirm(msg)) return;
     }
+    const { error } = await supabase.from("asset_items").upsert({ name, grp, hidden }, { onConflict: "name" });
+    if (error) {
+      alert("변경에 실패했어요. Supabase에 asset_items 테이블이 있는지 확인해주세요.\n\n" + error.message);
+      return;
+    }
     setAssetItems((prev) => [...prev.filter((i) => i.name !== name), { name, grp, hidden }]);
     setEditingItem(null);
   }
@@ -597,7 +708,7 @@ export default function App() {
   // ── Form actions ──
   function resetForm() {
     setFDate(localToday());
-    setFCat(EXP_CATS[0] || "");
+    setFCat("롯데(메인생활1)");
     setFAmt("");
     setFMemo("");
     setEditId(null);
@@ -606,7 +717,7 @@ export default function App() {
   function openAdd(type) {
     resetForm();
     setFormType(type);
-    setFCat(type === "income" ? INC_CATS[0] : EXP_CATS[0]);
+    setFCat(type === "income" ? "진수월급" : "롯데(메인생활1)");
     setFDate(defaultDateFor(month)); // 선택된 월 기준으로 날짜 세팅
     setFormOpen(true);
   }
@@ -656,30 +767,6 @@ export default function App() {
     );
   }
 
-  const fullState = { version: 1, onboarded, settings, transactions: data, assets, assetItems, memos: investMemos, lastBackup };
-
-  if (!onboarded) {
-    return (
-      <Onboarding
-        onDone={({ settings: st, assetItems: items }) => { setSettings(st); setAssetItems(items); setOnboarded(true); setTab("home"); }}
-        onRestore={(st) => { applyState(st); setTab("home"); }}
-      />
-    );
-  }
-
-  if (settingsOpen) {
-    return (
-      <Settings
-        state={fullState}
-        onChange={(st) => { applyState(st); if (!st.onboarded) setSettingsOpen(false); }}
-        onClose={() => setSettingsOpen(false)}
-      />
-    );
-  }
-
-  const backupDays = lastBackup ? Math.floor((Date.now() - new Date(lastBackup).getTime()) / 86400000) : null;
-  const needBackup = (data.length >= 10 || assets.length > 0) && (backupDays === null || backupDays > 30);
-
   const cats = formType === "income" ? INC_CATS : EXP_CATS;
 
   return (
@@ -694,11 +781,8 @@ export default function App() {
         background: "#fff", borderBottom: "1px solid #e2e8f0",
         padding: "14px 20px 10px", position: "sticky", top: 0, zIndex: 10,
       }}>
-        <h1 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: "#0f172a", letterSpacing: "-0.03em", display: "flex", alignItems: "center", gap: 6 }}>
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 190 }}>{settings.title}</span>
-          {!formOpen && (
-            <button onClick={() => setSettingsOpen(true)} aria-label="설정" style={{ border: "none", background: "none", fontSize: 17, color: "#94a3b8", cursor: "pointer", padding: "0 2px" }}>⚙</button>
-          )}
+        <h1 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: "#0f172a", letterSpacing: "-0.03em" }}>
+          아름 💜 진수네
         </h1>
         {!formOpen && (() => {
           // 연도 선택 + 1~12월 그리드
@@ -783,7 +867,7 @@ export default function App() {
                   key={t}
                   onClick={() => {
                     setFormType(t);
-                    setFCat(t === "income" ? INC_CATS[0] : EXP_CATS[0]);
+                    setFCat(t === "income" ? "진수월급" : "롯데(메인생활1)");
                   }}
                   style={{
                     flex: 1, padding: "8px 0", borderRadius: 8, border: "none",
@@ -830,7 +914,7 @@ export default function App() {
                         : "#64748b",
                     }}
                   >
-                    {c}
+                    {SHORT[c] || c}
                   </button>
                 ))}
               </div>
@@ -897,19 +981,6 @@ export default function App() {
       {/* ===== HOME ===== */}
       {!formOpen && tab === "home" && (
         <div style={{ padding: "14px 18px" }}>
-          {saveError && (
-            <div style={{ ...card, background: "#fef2f2", border: "1px solid #fecaca", fontSize: 12, color: "#991b1b", lineHeight: 1.6 }}>
-              ⚠️ 저장에 실패했어요. 브라우저의 개인정보 보호(시크릿) 모드에서는 저장이 안 될 수 있어요.
-            </div>
-          )}
-          {needBackup && (
-            <div onClick={() => setSettingsOpen(true)} style={{ ...card, background: "#fffbeb", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: 12, fontWeight: 600, color: "#92400e" }}>
-                📦 {backupDays === null ? "아직 백업한 적이 없어요" : "마지막 백업이 " + backupDays + "일 전이에요"}
-              </span>
-              <span style={{ fontSize: 12, fontWeight: 700, color: "#b45309" }}>백업하기 ›</span>
-            </div>
-          )}
           {/* Expense / Income */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
             <div style={card}>
@@ -1036,7 +1107,7 @@ export default function App() {
                   background: (COLORS[item.c] || "#94a3b8") + "14",
                   fontSize: 11, fontWeight: 600, color: COLORS[item.c] || "#94a3b8",
                 }}>
-                  {item.c} {wonShort(item.a)}
+                  {SHORT[item.c]} {wonShort(item.a)}
                 </span>
               ))}
             </div>
@@ -1061,7 +1132,7 @@ export default function App() {
               <div style={{ width: 4, height: 32, borderRadius: 2, background: COLORS[e.category] || "#94a3b8", flexShrink: 0 }} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: "#334155" }}>{e.category}</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: "#334155" }}>{SHORT[e.category] || e.category}</span>
                   <span style={{ fontSize: 14, fontWeight: 700, color: "#0f172a" }}>{won(e.amount)}</span>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", marginTop: 2 }}>
@@ -1107,7 +1178,7 @@ export default function App() {
               <div style={{ width: 4, height: 32, borderRadius: 2, background: COLORS[e.category] || "#94a3b8", flexShrink: 0 }} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: "#334155" }}>{e.category}</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: "#334155" }}>{SHORT[e.category] || e.category}</span>
                   <span style={{ fontSize: 14, fontWeight: 700, color: "#059669" }}>+{won(e.amount)}</span>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", marginTop: 2 }}>
@@ -1134,7 +1205,12 @@ export default function App() {
             <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600 }}>{month} 총 자산</div>
             <div style={{ fontSize: 24, fontWeight: 800, color: "#0f172a", marginTop: 2 }}>{wonShort(totAst)}</div>
             <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
-              {prevAst && totAst > 0 && (() => {
+              {assetIncomplete && (
+                <span style={{ fontSize: 11, fontWeight: 700, color: "#b45309", background: "#fef3c7", padding: "2px 8px", borderRadius: 4 }}>
+                  입력 중 · {mAst.length}/{mAst.length + missingNow.length}개
+                </span>
+              )}
+              {prevAst && totAst > 0 && !assetIncomplete && (() => {
                 const b = pctBadge(totAst, prevAst.total);
                 return b ? (
                   <span style={{ fontSize: 11, fontWeight: 700, color: b.color, background: b.bg, padding: "2px 8px", borderRadius: 4 }}>
@@ -1142,7 +1218,7 @@ export default function App() {
                   </span>
                 ) : null;
               })()}
-              {janAst && totAst > 0 && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
+              {janAst && totAst > 0 && !assetIncomplete && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
                 const b = pctBadge(totAst, janAst.total);
                 return b ? (
                   <span style={{ fontSize: 11, fontWeight: 700, color: "#6366f1", background: "#eef2ff", padding: "2px 8px", borderRadius: 4 }}>
@@ -1153,6 +1229,27 @@ export default function App() {
             </div>
           </div>
 
+          {/* 지난달 값 가져오기 */}
+          {missingNow.length > 0 && (
+            <div style={{ ...card, background: "#fffbeb", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "#92400e" }}>
+                  미입력 항목 {missingNow.length}개
+                </div>
+                <div style={{ fontSize: 11, color: "#a16207", marginTop: 2, lineHeight: 1.5 }}>
+                  {missingNow[0].from.replace(/^\d+\./, "")} 값으로 한 번에 채워요
+                </div>
+              </div>
+              <button
+                onClick={copyPrevAssets}
+                disabled={copyingPrev}
+                style={{ flexShrink: 0, padding: "8px 12px", borderRadius: 8, border: "none", background: "#f59e0b", color: "#fff", fontSize: 12, fontWeight: 700, cursor: "pointer", opacity: copyingPrev ? 0.6 : 1 }}
+              >
+                {copyingPrev ? "채우는 중…" : missingNow[0].from.replace(/^\d+\./, "") + " 값 가져오기"}
+              </button>
+            </div>
+          )}
+
           {/* Asset Trend Chart */}
           {assetTrend.length > 1 && (
             <div style={card}>
@@ -1160,8 +1257,12 @@ export default function App() {
                 <span style={{ fontSize: 12, fontWeight: 700, color: "#334155" }}>자산 추이 {month.match(/^(\d+)\./)?.[1]}년</span>
               </div>
               {(() => {
-                const maxVal = Math.max(...assetTrend.map((d) => d.total));
-                const minVal = Math.min(...assetTrend.map((d) => d.total));
+                // 입력 중인 달은 눈금 계산에서 제외 (다른 달 선이 납작해지지 않게)
+                const incSet = new Set(assetTrend.filter((d) => missingFor(d.month).length > 0).map((d) => d.month));
+                const scaleSrc = assetTrend.filter((d) => !incSet.has(d.month));
+                const scaleVals = (scaleSrc.length ? scaleSrc : assetTrend).map((d) => d.total);
+                const maxVal = Math.max(...scaleVals);
+                const minVal = Math.min(...scaleVals);
                 const range = maxVal - minVal || 1;
                 const padTop = 28;
                 const padBot = 18;
@@ -1173,9 +1274,15 @@ export default function App() {
                 const usableW = W - padL - padR;
                 const pts = assetTrend.map((d, i) => {
                   const x = padL + (assetTrend.length === 1 ? usableW / 2 : (i / (assetTrend.length - 1)) * usableW);
-                  const y = padTop + bodyH - ((d.total - minVal) / range) * bodyH;
-                  return { x, y, ...d };
+                  const rawY = padTop + bodyH - ((d.total - minVal) / range) * bodyH;
+                  return { x, y: Math.min(padTop + bodyH, Math.max(padTop, rawY)), ...d, incomplete: incSet.has(d.month) };
                 });
+                // 입력 중인 달은 값이 아직 정해지지 않았으니 직전 달 높이에 점선으로 이어서 표시
+                pts.forEach((p, i) => { if (p.incomplete) p.y = i > 0 ? pts[i - 1].y : padTop + bodyH / 2; });
+                // 짧은 금액 표기: 2.55억 / 792만
+                const shortAmt = (v) => v >= 100000000
+                  ? (v / 100000000).toFixed(2).replace(/\.?0+$/, "") + "억"
+                  : Math.round(v / 10000).toLocaleString() + "만";
                 const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
                 const areaPath = linePath + ` L ${pts[pts.length - 1].x} ${padTop + bodyH} L ${pts[0].x} ${padTop + bodyH} Z`;
                 return (
@@ -1188,16 +1295,32 @@ export default function App() {
                     </defs>
                     {/* Area fill */}
                     <path d={areaPath} fill="url(#assetGrad)" opacity="0.12" />
-                    {/* Line */}
-                    <path d={linePath} fill="none" stroke="#6366f1" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+                    {/* Line: 입력 중인 달과 이어지는 구간은 점선 */}
+                    {pts.slice(1).map((p, i) => {
+                      const a = pts[i];
+                      const dashed = a.incomplete || p.incomplete;
+                      return (
+                        <line key={"seg" + i} x1={a.x} y1={a.y} x2={p.x} y2={p.y}
+                          stroke={dashed ? "#c7d2fe" : "#6366f1"} strokeWidth="2.5" strokeLinecap="round"
+                          strokeDasharray={dashed ? "4 4" : undefined} />
+                      );
+                    })}
                     {/* Dots + value labels + month labels */}
                     {pts.map((p, i) => {
                       const isCur = p.month === month;
+                      const slot = pts.length > 1 ? usableW / (pts.length - 1) : usableW;
                       return (
-                        <g key={i}>
-                          <circle cx={p.x} cy={p.y} r={isCur ? 5 : 3.5} fill={isCur ? "#6366f1" : "#a5b4fc"} stroke="#fff" strokeWidth="2" />
-                          <text x={p.x} y={p.y - 10} textAnchor="middle" fontSize="9" fontWeight="700" fill="#6366f1">
-                            {wonShort(p.total)}
+                        <g key={i} onClick={() => { setMonth(p.month); setEditingItem(null); }} style={{ cursor: "pointer" }}>
+                          {/* 점 주변을 눌러도 선택되도록 넓은 투명 영역 */}
+                          <rect x={p.x - slot / 2} y={0} width={slot} height={chartH} fill="transparent" />
+                          {p.incomplete ? (
+                            <circle cx={p.x} cy={p.y} r={isCur ? 5.5 : 4} fill="#fff" stroke={isCur ? "#f59e0b" : "#c7d2fe"} strokeWidth="2" strokeDasharray="2 2" />
+                          ) : (
+                            <circle cx={p.x} cy={p.y} r={isCur ? 5.5 : 3.5} fill={isCur ? "#6366f1" : "#a5b4fc"} stroke="#fff" strokeWidth="2" />
+                          )}
+                          <text x={p.x} y={p.incomplete && p.y + 18 <= padTop + bodyH + 2 ? p.y + 18 : p.y - 10} textAnchor="middle" fontSize={isCur ? 10.5 : 8.5} fontWeight={isCur ? 800 : 600}
+                            fill={p.incomplete ? "#d97706" : isCur ? "#4f46e5" : "#94a3b8"}>
+                            {p.incomplete ? "입력 중" : shortAmt(p.total)}
                           </text>
                           <text x={p.x} y={chartH - 3} textAnchor="middle" fontSize="10" fontWeight={isCur ? 800 : 500} fill={isCur ? "#0f172a" : "#94a3b8"}>
                             {p.month.replace(/^\d+\./, "")}
@@ -1222,7 +1345,10 @@ export default function App() {
 
               {/* ── Ratio Bar: 예적금 vs 투자 ── */}
               <div style={card}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: "#334155", marginBottom: 12 }}>자산 구성</div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 12 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: "#334155" }}>자산 구성</span>
+                  {assetIncomplete && <span style={{ fontSize: 10, fontWeight: 600, color: "#d97706" }}>입력 중이라 비율이 정확하지 않아요</span>}
+                </div>
                 {/* Stacked bar */}
                 {(totSavings + totInvest) > 0 && (
                   <>
@@ -1280,11 +1406,12 @@ export default function App() {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
                       <span style={{ fontSize: 12, fontWeight: 700, color: "#3b82f6" }}>예적금</span>
-                      {prevAst && totSavings > 0 && (() => {
+                      {savingsIncomplete && totSavings > 0 && <span style={{ fontSize: 10, fontWeight: 700, color: "#d97706" }}>입력 중</span>}
+                      {prevAst && totSavings > 0 && !savingsIncomplete && (() => {
                         const b = pctBadge(totSavings, prevAst.savings);
                         return b ? <span style={{ fontSize: 10, fontWeight: 700, color: b.color }}>{"전월" + b.text}</span> : null;
                       })()}
-                      {janAst && totSavings > 0 && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
+                      {janAst && totSavings > 0 && !savingsIncomplete && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
                         const b = pctBadge(totSavings, janAst.savings);
                         return b ? <span style={{ fontSize: 10, fontWeight: 600, color: "#6366f1" }}>연간 {b.text}</span> : null;
                       })()}
@@ -1365,7 +1492,7 @@ export default function App() {
                             + 메모 추가
                           </div>
                         )}
-                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?(a.amount>a.prevAmt?" ▲":" ▼"):""}</span></div>)}
+                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?<span style={{color:a.amount>a.prevAmt?"#059669":"#dc2626",fontWeight:700}}>{a.amount>a.prevAmt?" ▲":" ▼"}</span>:""}</span></div>)}
                         {/* Edit mode */}
                         {isEditing && (
                           <div style={{ marginTop: 6, marginLeft: 12 }}>
@@ -1435,7 +1562,7 @@ export default function App() {
                       </div>
                     );
                   })}
-                  <AddItemRow color="#3b82f6" placeholder="예: 파킹통장" onAdd={(n) => addAssetItem(n, "savings")} />
+                  <AddItemRow color="#3b82f6" placeholder="예: 적금(카카오)" onAdd={(n) => addAssetItem(n, "savings")} />
                 </div>
               )}
 
@@ -1445,11 +1572,12 @@ export default function App() {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
                       <span style={{ fontSize: 12, fontWeight: 700, color: "#8b5cf6" }}>투자</span>
-                      {prevAst && totInvest > 0 && (() => {
+                      {investIncomplete && totInvest > 0 && <span style={{ fontSize: 10, fontWeight: 700, color: "#d97706" }}>입력 중</span>}
+                      {prevAst && totInvest > 0 && !investIncomplete && (() => {
                         const b = pctBadge(totInvest, prevAst.invest);
                         return b ? <span style={{ fontSize: 10, fontWeight: 700, color: b.color }}>{"전월" + b.text}</span> : null;
                       })()}
-                      {janAst && totInvest > 0 && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
+                      {janAst && totInvest > 0 && !investIncomplete && month !== (month.match(/^(\d+)\./)?.[1] + ".1월") && (() => {
                         const b = pctBadge(totInvest, janAst.invest);
                         return b ? <span style={{ fontSize: 10, fontWeight: 600, color: "#6366f1" }}>연간 {b.text}</span> : null;
                       })()}
@@ -1531,7 +1659,7 @@ export default function App() {
                             + 메모 추가
                           </div>
                         )}
-                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?(a.amount>a.prevAmt?" ▲":" ▼"):""}</span></div>)}
+                        {a.prevAmt > 0 && (<div style={{display:"flex",justifyContent:"space-between",marginTop:4,marginLeft:12}}><span style={{fontSize:10,color:"#94a3b8"}}>{prevMonth}</span><span style={{fontSize:10,color:"#94a3b8"}}>{wonShort(a.prevAmt)}{a.amount>0&&a.amount!==a.prevAmt?<span style={{color:a.amount>a.prevAmt?"#059669":"#dc2626",fontWeight:700}}>{a.amount>a.prevAmt?" ▲":" ▼"}</span>:""}</span></div>)}
                         {/* Edit mode */}
                         {isEditing && (
                           <div style={{ marginTop: 6, marginLeft: 12 }}>
@@ -1601,7 +1729,7 @@ export default function App() {
                       </div>
                     );
                   })}
-                  <AddItemRow color="#8b5cf6" placeholder="예: 연금저축" onAdd={(n) => addAssetItem(n, "invest")} />
+                  <AddItemRow color="#8b5cf6" placeholder="예: 연금저축(진수)" onAdd={(n) => addAssetItem(n, "invest")} />
                 </div>
               )}
 
