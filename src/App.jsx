@@ -361,8 +361,9 @@ export default function App() {
 
   // Investment memos: { "2026.6월": { "주식+달러+금": "손익률 13%", ... } }
   const [investMemos, setInvestMemos] = useState({});
-  const [editingItem, setEditingItem] = useState(null);
-  const [copyingPrev, setCopyingPrev] = useState(false); // asset name being edited
+  const [editingItem, setEditingItem] = useState(null); // asset name being edited
+  const [copyingPrev, setCopyingPrev] = useState(false); // 지난달 값 가져오는 중
+  const [assetHover, setAssetHover] = useState(null); // 자산 추이 그래프에서 마우스를 올린 달
   const [itemDraft, setItemDraft] = useState("");
 
   // Asset editing
@@ -1310,7 +1311,11 @@ export default function App() {
                       const isCur = p.month === month;
                       const slot = pts.length > 1 ? usableW / (pts.length - 1) : usableW;
                       return (
-                        <g key={i} onClick={() => { setMonth(p.month); setEditingItem(null); }} style={{ cursor: "pointer" }}>
+                        <g key={i}
+                          onClick={() => { setMonth(p.month); setEditingItem(null); }}
+                          onMouseEnter={() => setAssetHover(p.month)}
+                          onMouseLeave={() => setAssetHover(null)}
+                          style={{ cursor: "pointer" }}>
                           {/* 점 주변을 눌러도 선택되도록 넓은 투명 영역 */}
                           <rect x={p.x - slot / 2} y={0} width={slot} height={chartH} fill="transparent" />
                           {p.incomplete ? (
@@ -1328,6 +1333,23 @@ export default function App() {
                         </g>
                       );
                     })}
+                    {/* 마우스를 올린 달의 정확한 금액 (만원 단위) */}
+                    {(() => {
+                      const hp = pts.find((p) => p.month === assetHover);
+                      if (!hp) return null;
+                      const label = (hp.incomplete ? "입력 중 · " : "") + wonShort(hp.total);
+                      const textW = [...label].reduce((w, ch) => w + (/[가-힣]/.test(ch) ? 10.5 : ch === " " ? 3.5 : 6.4), 0);
+                      const boxW = textW + 16, boxH = 22;
+                      const bx = Math.min(W - boxW - 2, Math.max(2, hp.x - boxW / 2));
+                      const above = hp.y - 14 - boxH >= 0;
+                      const by = above ? hp.y - 14 - boxH : hp.y + 12;
+                      return (
+                        <g style={{ pointerEvents: "none" }}>
+                          <rect x={bx} y={by} width={boxW} height={boxH} rx="6" fill="#0f172a" opacity="0.92" />
+                          <text x={bx + boxW / 2} y={by + 15} textAnchor="middle" fontSize="11" fontWeight="700" fill="#fff">{label}</text>
+                        </g>
+                      );
+                    })()}
                   </svg>
                 );
               })()}
